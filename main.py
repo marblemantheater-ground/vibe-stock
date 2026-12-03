@@ -68,6 +68,9 @@ from web.state import DashboardState
 log = logging.getLogger("main")
 
 _BOOTSTRAP_ATTEMPTS = 5
+_SERVICE_BUSY_CODES = {"90020000"}   # "모의투자 서비스가 지연되고 있습니다. 잠시후 재시도 바랍니다."
+_BUSY_WAIT_SEC = 60
+_BUSY_ATTEMPTS = 30                  # 서버 지연이면 1분 간격으로 최대 30분 기다림
 _WATCHLIST_PATH = BASE_DIR / "config" / "watchlist.csv"
 _STRATEGY_PATH = BASE_DIR / "config" / "strategy.toml"
 _TICK_LOG_INTERVAL = 30.0     # 종목별 시세 로그 출력 간격(초)
@@ -76,21 +79,32 @@ _PROGRESS_SAVE_SEC = 60.0     # 장중 정산 중간 저장 간격(초)
 
 
 async def bootstrap(client: KisClient, account: AccountService) -> AccountSnapshot:
-    """토큰 확보 + 첫 잔고 조회. 일시적 장애는 재시도, 인증 오류는 즉시 중단."""
-    for attempt in range(1, _BOOTSTRAP_ATTEMPTS + 1):
+    """토큰 확보 + 첫 잔고 조회. 일시적 장애는 재시도, 인증 오류는 즉시 중단.
+    서버가 '서비스 지연, 잠시 후 재시도'(90020000)라고 답하면 1분 간격으로 최대 _BUSY_ATTEMPTS 번 기다린다."""
+    attempt = busy = 0
+    while True:
         try:
             await client.tokens.get_token()
             return await account.refresh()
         except KisAuthError:
             raise
         except KisApiError as e:
-            log.error("계좌 조회 거부: %s", e)
-            raise
+            if e.msg_cd not in _SERVICE_BUSY_CODES:
+                log.error("계좌 조회 거부: %s", e)
+                raise
+            busy += 1
+            if busy >= _BUSY_ATTEMPTS:
+                log.error("서버 지연이 %d분 넘게 이어져 시작을 포기합니다: %s", busy, e)
+                raise
+            log.warning("KIS 서버 지연 (%d/%d): %s → %d초 후 재시도", busy, _BUSY_ATTEMPTS, e.msg, _BUSY_WAIT_SEC)
+            await asyncio.sleep(_BUSY_WAIT_SEC)
         except KisError as e:
+            attempt += 1
+            if attempt >= _BOOTSTRAP_ATTEMPTS:
+                raise KisError(f"초기화 재시도 횟수 초과: {e}") from e
             wait = min(10 * attempt, 60)
             log.warning("초기화 실패 (%d/%d): %s → %d초 후 재시도", attempt, _BOOTSTRAP_ATTEMPTS, e, wait)
             await asyncio.sleep(wait)
-    raise KisError("초기화 재시도 횟수 초과")
 
 
 def log_snapshot(snap: AccountSnapshot) -> None:

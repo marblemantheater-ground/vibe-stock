@@ -149,6 +149,9 @@ FIELDS: tuple[Field, ...] = (
           help="매입평균가 대비 이만큼 오르면 전량 매도"),
     Field("ma_cross", "stop_loss_pct", "손절", "number", "익절·손절", toggle="stop_loss", unit="%", min=0.1, max=50, step=0.1,
           help="매입평균가 대비 이만큼 내리면 전량 매도. 끄려면 추적 손절·최대 보유 시간·마감 전 정리 중 하나 이상이 켜져 있어야 함"),
+    Field("ma_cross", "stop_loss_confirm_sec", "손절 확인 시간", "int", "익절·손절", toggle="stop_loss", unit="초", min=0, max=3600, step=10,
+          help="매수 호가가 손절선 아래에 이 시간 동안 이어져야 손절 (0 = 바로). 그 사이 손절선 위로 회복하면 다시 셈. "
+               "순간적인 급락에 팔리지 않게. 익절은 바로 처리"),
     Field("ma_cross", "dead_cross", "데드크로스 매도", "toggle", "익절·손절", toggle="dead_cross",
           help="이평 교차로 산 종목을 단기 이평이 장기 이평 아래로 내려갈 때 매도"),
     # ── 자금 배분 ──

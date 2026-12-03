@@ -8,7 +8,7 @@
 공통 매수 조건: 세션 · 전일 대비 등락률 범위 · 최대 보유 종목 · 하루 최대 매수 · 매도 후 재매수 대기 · 1회 예산,
   (실시간에서만) 체결강도 하한 · 호가 스프레드 상한 · 장 마감 정리 시간대에는 사지 않음
 청산 (보유 종목은 산 때 거래 옵션 기준, strategy/positions.py)
-  틱마다: 손절 → 익절 → 추적 손절(고점이 +활성% 이상 오른 뒤 고점 대비 −N%) → 시간 청산 → 장 마감 전 정리
+  틱마다 (매수 호가 기준): 손절 → 익절 → 추적 손절(고점이 +활성% 이상 오른 뒤 고점 대비 −N%) → 시간 청산 → 장 마감 전 정리
   봉 마감: 데드크로스 (이평 교차로 산 종목만)
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ ZERO_OFF = {
 # 꺼졌을 때 매매에 쓰는 값 (없는 것과 같은 값). 익절·손절 0 = 그 기준으로 팔지 않음, 최대 보유 종목 0 = 제한 없음
 _NEUTRAL = {
     "change_rate": {"min_change_rate": -1000.0, "max_change_rate": 1000.0},
-    "take_profit": {"take_profit_pct": 0.0}, "stop_loss": {"stop_loss_pct": 0.0}, "max_positions": {"max_positions": 0},
+    "take_profit": {"take_profit_pct": 0.0}, "stop_loss": {"stop_loss_pct": 0.0, "stop_loss_confirm_sec": 0.0}, "max_positions": {"max_positions": 0},
     **{name: {key: 0} for name, key in ZERO_OFF.items()},
 }
 # 손절을 끌 때 대신 켜져 있어야 하는 청산 (하나 이상)
@@ -68,6 +68,7 @@ class MaCrossParams:
     max_change_rate: float = 5.0
     take_profit_pct: float = 3.0
     stop_loss_pct: float = 2.0
+    stop_loss_confirm_sec: float = 0.0   # 매수 호가가 손절선 아래에 이 시간(초) 이어져야 손절 (0 = 바로). 익절은 바로
     budget_per_trade_usd: float = 1000.0
     capital_usage_pct: float = 0.0   # > 0 이면 1회 예산 = 주문가능 USD × 이 비율 ÷ max_positions (고정 예산 대신)
     max_positions: int = 5
@@ -219,6 +220,7 @@ class MovingAverageCrossStrategy(Strategy):
         self._exit_bars: dict[str, BarBuilder] = {}   # 산 옵션의 봉 단위가 지금과 다른 보유 종목의 데드크로스용 봉
         self._cooldown_until: dict[str, float] = {}
         self._peak: dict[str, float] = {}             # 추적 손절용: 보유 중 최고가
+        self._stop_since: dict[str, datetime] = {}    # 손절 확인용: 손절선 아래로 내려간 시각
         self._last_tick: dict[str, Tick] = {}
         self._clock = MarketClock()
         self._session_end: dict[tuple[date, tuple], datetime | None] = {}
@@ -244,7 +246,7 @@ class MovingAverageCrossStrategy(Strategy):
             self._bars[item.symbol] = BarBuilder(self.p.bar_minutes)
 
     def remove_item(self, symbol: str) -> None:
-        for d in (self._items, self._bars, self._exit_bars, self._cooldown_until, self._peak, self._last_tick):
+        for d in (self._items, self._bars, self._exit_bars, self._cooldown_until, self._peak, self._stop_since, self._last_tick):
             d.pop(symbol, None)
 
     def seed(self, symbol: str, bars: list[Bar]) -> None:
@@ -318,6 +320,7 @@ class MovingAverageCrossStrategy(Strategy):
         rule = self.exit_rule(tick.symbol) if pos else None
         if not pos:
             self._peak.pop(tick.symbol, None)
+            self._stop_since.pop(tick.symbol, None)
         alt_closed = None
         if rule and rule.entry_mode == "ma_cross" and rule.bar_minutes != self.p.bar_minutes:   # 산 옵션의 봉 단위로 따로 쌓는다
             alt_closed = self._exit_builder(tick.symbol, rule.bar_minutes).update(tick)
@@ -350,17 +353,26 @@ class MovingAverageCrossStrategy(Strategy):
         if pos.avg_price <= 0 or pos.orderable_qty <= 0:
             return None
         r = rule or ExitRule.from_params(self.p)
-        price = tick.price
+        price = _exit_price(tick)   # 매수 호가 기준 (호가 밖에서 찍힌 체결 한 건에 익절·손절하지 않게)
         pnl_pct = (price / pos.avg_price - 1) * 100
+        now = tick.kst_time or datetime.now(KST)
         if r.stop_loss_pct and pnl_pct <= -r.stop_loss_pct:     # 0 = 손절 끔
-            return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}%")
+            if not r.stop_loss_confirm_sec:
+                return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}%")
+            since = self._stop_since.setdefault(tick.symbol, now)
+            held = (now - since).total_seconds()
+            if held >= r.stop_loss_confirm_sec:
+                return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}% (손절선 아래 {held:.0f}초)")
+            if held == 0:
+                log.info("[%s] 손절선 아래 (%+.2f%%) → %g초 이어지면 손절", tick.symbol, pnl_pct, r.stop_loss_confirm_sec)
+        elif self._stop_since.pop(tick.symbol, None) is not None:
+            log.info("[%s] 손절선 위로 회복 (%+.2f%%) → 손절 대기 취소", tick.symbol, pnl_pct)
         if r.take_profit_pct and pnl_pct >= r.take_profit_pct:  # 0 = 익절 끔
             return self._sell(tick, pos, rule, f"익절 {pnl_pct:+.2f}%")
         peak = self._peak[tick.symbol] = max(self._peak.get(tick.symbol, pos.avg_price), price)
         if r.trailing_activate_pct and (peak / pos.avg_price - 1) * 100 >= r.trailing_activate_pct \
                 and price <= peak * (1 - r.trailing_pct / 100):
             return self._sell(tick, pos, rule, f"추적손절 {pnl_pct:+.2f}% (고점 ${peak:,.2f} 대비 −{r.trailing_pct:g}%)")
-        now = tick.kst_time or datetime.now(KST)
         if r.max_hold_min and (opened := _entry_time(ctx, tick.symbol)) and \
                 (now - opened).total_seconds() >= r.max_hold_min * 60:
             return self._sell(tick, pos, rule, f"시간청산 {pnl_pct:+.2f}% ({r.max_hold_min:g}분 경과)")
@@ -498,10 +510,16 @@ class MovingAverageCrossStrategy(Strategy):
         if rule and rule.preset_name:
             reason += f" [{rule.preset_name} 기준]"
         return self._signal(tick, Side.SELL, int(pos.orderable_qty), reason,
-                            {"preset_id": preset_id, "preset_name": preset_name})
+                            {"preset_id": preset_id, "preset_name": preset_name}, price=_exit_price(tick))
 
-    def _signal(self, tick: Tick, side: Side, qty: int, reason: str, meta: dict | None = None) -> Signal:
-        return Signal(tick.symbol, self._items[tick.symbol].exchange, side, qty, tick.price, reason, meta=meta)
+    def _signal(self, tick: Tick, side: Side, qty: int, reason: str, meta: dict | None = None,
+                price: float | None = None) -> Signal:
+        return Signal(tick.symbol, self._items[tick.symbol].exchange, side, qty, price or tick.price, reason, meta=meta)
+
+
+def _exit_price(tick: Tick) -> float:
+    """청산 판단·매도 지정가 기준 = 매수 호가 (실제로 팔 수 있는 가격). 호가가 없으면(백테스트 등) 체결가."""
+    return tick.bid if tick.bid > 0 else tick.price
 
 
 def _spread(tick: Tick | None) -> float | None:
