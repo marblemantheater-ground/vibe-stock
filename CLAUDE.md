@@ -48,7 +48,7 @@ main.py              진입점: 세션 대기 → 실시간 시세 → 전략 �
 config/              settings.py(.env 로드), strategy.toml(전략·주문·손실 차단·수수료·세금·대시보드),
                      live.py(설정 즉시 적용: 화면·파일 변경 → 실행 중인 매매에 반영),
                      presets.py + presets.toml(거래 옵션: [ma_cross] 묶음 여러 개, 하나만 켬)
-core/                토큰·REST·웹소켓·로깅·슬랙 알림·중복 실행 잠금
+core/                토큰·REST·웹소켓·로깅·슬랙 알림·중복 실행 잠금·Uptime Kuma Push(heartbeat.py)
 broker/              잔고(account.py), 주문·체결 추적(order.py)
 market/              세션 시계(clock.py, 휴장일 연 1회 갱신), 분봉·일봉·1분봉 저장(minute.py), 종목 목록,
                      급등주 선정(gainers.py: 상승률 순위 + 거르개)
@@ -104,7 +104,10 @@ web/                 대시보드: FastAPI(server.py, state.py) + React/TypeScri
 11. 청산 기준·손절 확인 (2026-12-03): 익절·손절·추적 판단과 매도 지정가는 **매수 호가 기준**(호가 밖 체결 한 건에 익절하던 문제),
    `stop_loss_confirm_sec`: 매수 호가가 손절선 아래에 그 시간 이어져야 손절 (회복하면 다시 셈, 익절은 바로). ExitRule 에도 기록.
    시작 시 KIS '서비스 지연'(90020000) 응답은 1분 간격 최대 30분 재시도 (main.bootstrap)
-   사용자 설정: p3 옵션 종목당 고정 $1,000(capital_usage 끔)·스프레드 상한 0.5%·손절 확인 180초
+   사용자 설정: p3 옵션 종목당 고정 $1,000(capital_usage 끔)·스프레드 상한 0.5%·손절 확인 15초·최대 보유 120분 (12-18 변경)
+12. Uptime Kuma Push 모니터 (2026-12-29, core/heartbeat.py): `.env` UPTIME_KUMA_PUSH_URL 있으면 60초마다 up/down + 상태 메시지.
+   main 은 `beat.set(...)` 으로 지금 하는 일을 적고(대기·매매 중·정산·분봉 수집), 손실 차단 상태 파일·웹소켓 연결로 down 판단.
+   종료 시 마지막 down 전송. 대시보드가 127.0.0.1 전용이라 HTTP 모니터 대신 Push 방식 (Kuma 가 Docker 여도 동작)
 
 다음 후보 (2026-11-18 분석 결론): 거래 옵션 위에 매수 신호·거르개·매도 규칙을 **부품**으로 하나씩 추가
 (RSI·돌파·추적 손절·보유 시간 제한 등) → 옵션 화면에서 켜고 끄는 칸으로. 한 번에 많이 만들지 말 것 (과최적화)

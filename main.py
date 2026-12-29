@@ -43,6 +43,7 @@ from config.presets import PresetStore
 from config.settings import BASE_DIR, load_settings
 from core.api_client import KisClient
 from core.exceptions import KisApiError, KisAuthError, KisError
+from core.heartbeat import KumaPusher, beat
 from core.instance_lock import AlreadyRunning, InstanceLock
 from core.notifier import NOTIFY, setup_slack
 from core.logger import setup_logging
@@ -97,6 +98,7 @@ async def bootstrap(client: KisClient, account: AccountService) -> AccountSnapsh
                 log.error("서버 지연이 %d분 넘게 이어져 시작을 포기합니다: %s", busy, e)
                 raise
             log.warning("KIS 서버 지연 (%d/%d): %s → %d초 후 재시도", busy, _BUSY_ATTEMPTS, e.msg, _BUSY_WAIT_SEC)
+            beat.set(f"시작 중 · KIS 서버 지연, 재시도 {busy}/{_BUSY_ATTEMPTS}")
             await asyncio.sleep(_BUSY_WAIT_SEC)
         except KisError as e:
             attempt += 1
@@ -546,7 +548,12 @@ async def stream_quotes(client: KisClient, account: AccountService, clock: Marke
             log.info("[모의투자] %s 에는 주문하지 않습니다 (KIS 모의 서버는 정규장 주문만 받음) "
                      "→ 시세로 봉·지표만 쌓고 정규장부터 매매", s.label)
 
+    def note_beat(s: Session) -> None:
+        mode = " (가상 매매)" if sim_active(s) else " (모의: 주문 없음)" if order_session(s) is Session.CLOSED else ""
+        beat.set(f"매매 중 · {s.label}{mode} · 감시 {len(watchlist)}종목", ws)
+
     note_paper_session(session)
+    note_beat(session)
     target_done = False
     next_save = time.monotonic() + _PROGRESS_SAVE_SEC
     log.info("실시간 시세 수신 시작: %d종목, %s 까지", len(watchlist), fmt_kst(until))
@@ -567,6 +574,7 @@ async def stream_quotes(client: KisClient, account: AccountService, clock: Marke
                     sim.close_all("프리마켓 종료")
                 session = current
                 note_paper_session(session)
+                note_beat(session)
             if time.monotonic() >= next_save:   # 장중 중간 저장 → 도중에 꺼져도 정산이 남는다
                 next_save = time.monotonic() + _PROGRESS_SAVE_SEC
                 save_progress(store, account, orders.orders, trading_date, start_snap)
@@ -606,6 +614,7 @@ async def stream_quotes(client: KisClient, account: AccountService, clock: Marke
                 log.info("[신호] %s", signal)
                 orders.submit(signal)
     finally:
+        beat.set("거래일 정리·정산 중")
         unsubscribe()
         if sim:
             if clock.session() is Session.PRE:
@@ -666,6 +675,7 @@ async def run_forever(client: KisClient, account: AccountService, clock: MarketC
                      (nxt.start - now).total_seconds() / 3600)
             if dash:
                 dash.waiting(nxt)
+            beat.set(f"휴장 대기 · 다음 {nxt.session.label} {fmt_kst(nxt.start)}")
             await sleep_until(clock, nxt.start)
             continue
 
@@ -689,10 +699,12 @@ async def run_forever(client: KisClient, account: AccountService, clock: MarketC
             log.info("오늘 매매 마감 (하루 목표 달성). 거래일 종료 %s 까지 대기 (재개하면 다시 매매)", fmt_kst(day_end))
             if dash and (nxt := clock.next_window(day_end)):
                 dash.waiting(nxt)
+            beat.set(f"하루 목표 달성 · {fmt_kst(day_end)} 까지 대기")
             if await wait_after_target(clock, risk_store, day_end):
                 log.warning("[재개] 하루 목표 달성 중지가 해제됨 → 오늘 매매를 다시 시작합니다", extra=NOTIFY)
                 continue
         log.info("거래일 종료 (%s)", fmt_kst(day_end))
+        beat.set("장 마감 후 분봉 수집")
         await collect_after_close(client, clock, watchlist)
         if once:
             log.info("--once: 거래일 정산을 마치고 종료합니다")
@@ -998,34 +1010,50 @@ async def run_job(args: argparse.Namespace, settings, clock: MarketClock, watchl
         return await run_screener(clock) or rc
     if args.screen:
         return await run_screener(clock)
-    async with KisClient(settings) as client:
-        account = AccountService(client)
-        try:
-            snap = await bootstrap(client, account)
-        except KisError as e:
-            log.critical("초기화 실패로 종료: %s", e)
-            return 1
-        log.info("토큰 만료 예정: %s", client.tokens.expires_at)
-        log_snapshot(snap)
-        await log_deposit(account, client.settings.is_real)
-        log.info("현재 시장 상태: %s", clock.session().label)
+    pusher = KumaPusher.from_env(risk_store, "[실전] " if settings.is_real else "[모의] ")
+    if pusher:
+        pusher.start()
+    beat.set("시작 중 · KIS 접속·잔고 조회")
+    stop_msg = "프로그램 종료"
+    try:
+        async with KisClient(settings) as client:
+            account = AccountService(client)
+            try:
+                snap = await bootstrap(client, account)
+            except KisError as e:
+                log.critical("초기화 실패로 종료: %s", e)
+                stop_msg = f"초기화 실패: {e}"
+                return 1
+            log.info("토큰 만료 예정: %s", client.tokens.expires_at)
+            log_snapshot(snap)
+            await log_deposit(account, client.settings.is_real)
+            log.info("현재 시장 상태: %s", clock.session().label)
 
-        presets = PresetStore(BASE_DIR / "config" / "presets.toml", cfg)
-        book = PositionBook(BASE_DIR / "data" / "positions", settings.env)
-        log.info("거래 옵션: '%s' 켜짐 (%s), 전체 %d개", presets.active_name, presets.summary(presets.active_id),
-                 len(presets.presets))
-        dash, dash_server = start_dashboard(settings, clock, cfg, risk_store, watchlist, store, account, presets, book)
-        try:
-            if args.stream_test:
-                await stream_quotes(client, account, clock, watchlist, cfg, store, risk_store,
-                                    until=timedelta(seconds=args.stream_test), dash=dash, presets=presets, book=book)
-                return 0
-            await run_forever(client, account, clock, watchlist, cfg, store, risk_store, once=args.once, dash=dash,
-                              presets=presets, book=book)
-        finally:
-            if dash_server:
-                await dash_server.stop()
-                logging.getLogger().removeHandler(dash.events)
+            presets = PresetStore(BASE_DIR / "config" / "presets.toml", cfg)
+            book = PositionBook(BASE_DIR / "data" / "positions", settings.env)
+            log.info("거래 옵션: '%s' 켜짐 (%s), 전체 %d개", presets.active_name, presets.summary(presets.active_id),
+                     len(presets.presets))
+            dash, dash_server = start_dashboard(settings, clock, cfg, risk_store, watchlist, store, account, presets, book)
+            try:
+                if args.stream_test:
+                    await stream_quotes(client, account, clock, watchlist, cfg, store, risk_store,
+                                        until=timedelta(seconds=args.stream_test), dash=dash, presets=presets, book=book)
+                    return 0
+                await run_forever(client, account, clock, watchlist, cfg, store, risk_store, once=args.once, dash=dash,
+                                  presets=presets, book=book)
+            finally:
+                if dash_server:
+                    await dash_server.stop()
+                    logging.getLogger().removeHandler(dash.events)
+    except asyncio.CancelledError:
+        stop_msg = "프로그램 종료 (사용자 중지)"
+        raise
+    except Exception as e:
+        stop_msg = f"비정상 종료: {type(e).__name__}: {e}"
+        raise
+    finally:
+        if pusher:
+            await pusher.stop(stop_msg)
     return 0
 
 

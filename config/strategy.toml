@@ -15,7 +15,7 @@ max_change_rate = 2.0
 # 매도 조건: 매입평균가 대비 익절/손절(%) 또는 데드크로스
 take_profit_pct = 3.0
 stop_loss_pct = 2.0
-stop_loss_confirm_sec = 180  # 매수 호가가 손절선 아래 이 시간(초) 이어져야 손절 (0 = 바로, 익절은 바로)
+stop_loss_confirm_sec = 15   # 매수 호가가 손절선 아래 이 시간(초) 이어져야 손절 (0 = 바로, 익절은 바로)
 
 # 1회 매수 예산 → 수량 = 예산 ÷ 현재가 (내림)
 #   capital_usage_pct > 0: 거래일 시작 시 주문가능 USD × capital_usage_pct% ÷ max_positions 로 자동 계산
@@ -39,7 +39,7 @@ orb_minutes = 20              # 시가 범위 돌파: 정규장 시작 후 몇 �
 volume_mult = 0.0             # 돌파 봉 거래량이 평균의 몇 배 이상일 때만 (0 = 끔)
 trailing_activate_pct = 0.5   # 추적 손절: 고점이 매입가 대비 이 % 오르면 켬 (0 = 끔)
 trailing_pct = 0.25           # 추적 손절: 고점 대비 이 % 밀리면 매도
-max_hold_min = 60             # 산 뒤 이 시간(분)이 지나면 매도 (0 = 끔)
+max_hold_min = 120            # 산 뒤 이 시간(분)이 지나면 매도 (0 = 끔)
 flatten_before_close_min = 5  # 마지막 선택 세션 종료 이 시간(분) 전 전부 매도 + 매수 중지 (0 = 끔)
 min_strength = 100.0          # (실시간만) 체결강도 하한 (0 = 끔)
 max_spread_pct = 0.5          # (실시간만) 호가 스프레드 상한 % (0 = 끔)
