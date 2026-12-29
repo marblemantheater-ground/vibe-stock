@@ -152,6 +152,9 @@ FIELDS: tuple[Field, ...] = (
     Field("ma_cross", "stop_loss_confirm_sec", "손절 확인 시간", "int", "익절·손절", toggle="stop_loss", unit="초", min=0, max=3600, step=10,
           help="매수 호가가 손절선 아래에 이 시간 동안 이어져야 손절 (0 = 바로). 그 사이 손절선 위로 회복하면 다시 셈. "
                "순간적인 급락에 팔리지 않게. 익절은 바로 처리"),
+    Field("ma_cross", "stop_loss_instant_pct", "즉시 손절", "number", "익절·손절", toggle="stop_loss", unit="%", min=0, max=50, step=0.5,
+          help="손실이 이만큼보다 크면 손절 확인 시간을 기다리지 않고 바로 매도 (0 = 끔, 확인 시간이 0 이면 의미 없음). "
+               "급락하는 종목에서 확인 시간 동안 손실이 커지는 것을 막음"),
     Field("ma_cross", "dead_cross", "데드크로스 매도", "toggle", "익절·손절", toggle="dead_cross",
           help="이평 교차로 산 종목을 단기 이평이 장기 이평 아래로 내려갈 때 매도"),
     # ── 자금 배분 ──
@@ -187,6 +190,14 @@ FIELDS: tuple[Field, ...] = (
     Field("risk", "max_drawdown_pct", "최대 낙폭 한도", "number", "손실 차단", toggle="max_drawdown", unit="%", min=0, max=99, step=0.5,
           help="고점 대비 이만큼 빠지면 재개할 때까지 매매 중지 (0 = 끔)"),
     Field("risk", "max_drawdown_action", "최대 낙폭 도달 시", "select", "손실 차단", toggle="max_drawdown", options=_ACTION_OPTS),
+    Field("risk", "loss_streak_limit", "연속 손절 중지", "int", "손실 차단", toggle="loss_streak", unit="번", min=0, max=20, step=1,
+          help="손실로 끝난 매도(손절·시간 청산 등)가 이 횟수 연속이면 그날 신규 매수 중지. 이익 매도가 나오면 다시 셈, "
+               "다음 거래일 자동 해제 (0 = 끔)"),
+    Field("risk", "market_block_pct", "시장 하락 시 매수 보류", "number", "손실 차단", toggle="market_block", unit="%", min=0, max=49, step=0.5,
+          help="SPY·QQQ 중 하나라도 전일 대비 −이 % 이하면 신규 매수 보류. 회복하면 자동으로 풀림, 매도는 계속 (0 = 끔)"),
+    Field("risk", "market_liquidate_pct", "시장 급락 시 청산", "number", "손실 차단", toggle="market_liquidate", unit="%", min=0, max=49, step=0.5,
+          help="SPY·QQQ 중 하나라도 전일 대비 −이 % 이하가 '발동 확인 시간' 동안 이어지면 미체결 취소 + 보유 전부 매도 + "
+               "그날 매매 종료 (다음 거래일 자동 재개, 0 = 끔)"),
     Field("risk", "confirm_sec", "발동 확인 시간", "int", "손실 차단", unit="초", min=0, max=600, step=1,
           help="한도 초과가 이 시간 동안 이어져야 발동 (순간적인 이상 시세 무시)"),
     Field("risk", "liquidation_slippage_pct", "청산 지정가 여유", "number", "손실 차단", unit="%", min=0, max=9.9, step=0.1,

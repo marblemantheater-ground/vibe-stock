@@ -3,7 +3,7 @@
 .env 에 UPTIME_KUMA_PUSH_URL (Kuma 에서 Push 모니터를 만들 때 받은 주소) 을 넣으면 켜지고, 없으면 아무 일도 하지 않는다.
   - 간격: UPTIME_KUMA_INTERVAL_SEC (기본 60초). Kuma 모니터의 Heartbeat Interval 을 이보다 넉넉하게 (예: 120초)
   - up   : 정상 (휴장 대기·매매 중·일시정지·하루 목표 달성 등). 메시지에 지금 상태
-  - down : 긴급 정지·하루 손실 한도·최대 낙폭 한도, 매매 중 웹소켓이 몇 분 넘게 끊김, 프로그램 종료
+  - down : 긴급 정지·하루 손실 한도·최대 낙폭 한도·시장 급락, 매매 중 웹소켓이 몇 분 넘게 끊김, 프로그램 종료
   - 아무것도 오지 않음: 프로그램이 꺼졌거나 멈춤 (이벤트 루프가 막힘) → Kuma 가 down 처리
 ping 칸에는 이벤트 루프 지연(ms)을 보낸다 (매매 루프가 밀리는지 Kuma 그래프로 볼 수 있음).
 주소에는 토큰이 들어 있으므로 로그에 남기지 않는다. 전송이 실패해도 매매에는 영향이 없다.
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-_DOWN_HALTS = {"KILL", "DAILY_LOSS", "MAX_DRAWDOWN"}   # 사람이 봐야 하는 중지. 일시정지·목표 달성은 정상
+_DOWN_HALTS = {"KILL", "DAILY_LOSS", "MAX_DRAWDOWN", "MARKET_DROP"}   # 사람이 봐야 하는 중지. 일시정지·목표 달성·연속 손절은 정상
 _WS_DOWN_SEC = 180.0         # 매매 중 웹소켓이 이 시간 넘게 끊겨 있으면 down
 _FAIL_LOG_EVERY_SEC = 1800.0  # 전송 실패 경고는 30분에 한 번
 _MAX_MSG = 250

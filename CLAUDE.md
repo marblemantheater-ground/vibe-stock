@@ -108,6 +108,13 @@ web/                 대시보드: FastAPI(server.py, state.py) + React/TypeScri
 12. Uptime Kuma Push 모니터 (2026-12-29, core/heartbeat.py): `.env` UPTIME_KUMA_PUSH_URL 있으면 60초마다 up/down + 상태 메시지.
    main 은 `beat.set(...)` 으로 지금 하는 일을 적고(대기·매매 중·정산·분봉 수집), 손실 차단 상태 파일·웹소켓 연결로 down 판단.
    종료 시 마지막 down 전송. 대시보드가 127.0.0.1 전용이라 HTTP 모니터 대신 Push 방식 (Kuma 가 Docker 여도 동작)
+13. 손실 구조 개선 (2026-12-29, 개발 로드맵 1번): 즉시 손절 `stop_loss_instant_pct`(손절 확인 중이라도 −4% 넘으면 바로, ExitRule 기록),
+   [risk] 연속 손절 `loss_streak_limit`(손실 매도 3번 연속 → HaltKind.LOSS_STREAK 매수 중지, 그날만),
+   시장 하락 `market_block_pct`(SPY·QQQ −1.5% → 매수 보류, 회복하면 해제, halt 아님 → buy_block_reason),
+   시장 급락 `market_liquidate_pct`(−3% confirm_sec → HaltKind.MARKET_DROP 청산·그날 종료, severity 1.5),
+   하루 손실 한도 10% → 2% (사용자 결정). SPY·QQQ 는 항상 구독 → MAX_SYMBOLS 40 → 38. 프리마켓 가상 매수도 같은 관문.
+   '손실 기준 수량 계산'은 손절 폭이 고정 %라 고정 금액과 같아져 보류 (금액을 키울 때 다시)
+   다음 로드맵: 2 성과 분석 화면 → 3 위험 급등주 거르개 → 4 3일 스윙(일봉 백테스트) → 5 매일 AI 브리핑(추천만, 사람 승인)
 
 다음 후보 (2026-11-18 분석 결론): 거래 옵션 위에 매수 신호·거르개·매도 규칙을 **부품**으로 하나씩 추가
 (RSI·돌파·추적 손절·보유 시간 제한 등) → 옵션 화면에서 켜고 끄는 칸으로. 한 번에 많이 만들지 말 것 (과최적화)

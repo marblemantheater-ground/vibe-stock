@@ -10,7 +10,7 @@ log = logging.getLogger(__name__)
 
 # 주문/잔고용 거래소 코드 -> 시세(실시간)용 거래소 코드
 QUOTE_EXCHANGE = {"NASD": "NAS", "NYSE": "NYS", "AMEX": "AMS"}
-MAX_SYMBOLS = 40   # KIS 웹소켓 세션당 구독 한도(41) 이내
+MAX_SYMBOLS = 38   # KIS 웹소켓 세션당 구독 한도(41) − 체결통보 1 − 시장 급락 판단용 지수 ETF 2 (SPY·QQQ)
 
 
 @dataclass(frozen=True)

@@ -50,7 +50,7 @@ from core.logger import setup_logging
 from core.ws_client import KisWebSocket, Tick
 from market.bars import fetch_minute_bars
 from market.clock import ET, KST, MarketClock, Session, fmt_kst
-from risk.guard import HaltKind, RiskGuard, RiskParams, RiskStore, apply_command_offline, describe_state
+from risk.guard import MARKET_INDEX, HaltKind, RiskGuard, RiskParams, RiskStore, apply_command_offline, describe_state
 from market.daily import DEFAULT_DAILY_COUNT, collect_daily
 from market.gainers import Gainer, GainerLog, GainersParams, fetch_rank_rows, load_master_info, pick
 from market.universe import load_universe
@@ -60,6 +60,7 @@ from market.minute import MinuteStore, collect_minutes
 from report.annual import available_years, compute_annual, log_annual, save_annual
 from report.settlement import SettlementStore, log_report, save_progress, settle_day
 from sim.premarket import PremarketSim, SimStore
+from strategy.base import Side
 from strategy.ma_cross import TOGGLES as MA_TOGGLES, MovingAverageCrossStrategy
 from strategy.positions import PositionBook
 from strategy.screener import ScreenerParams, run_screen
@@ -420,7 +421,8 @@ class HoldingWatcher:
 
     async def _drop(self, sym: str, why: str) -> None:
         item = self.subscribed.pop(sym)
-        await self._ws.unsubscribe_ticks(sym, item.quote_exchange)
+        if sym not in dict(MARKET_INDEX):   # 시장 급락 판단용 지수 ETF 시세는 계속 받는다
+            await self._ws.unsubscribe_ticks(sym, item.quote_exchange)
         self._strategy.remove_item(sym)
         log.info("[감시 해제] %s: %s → 실시간 시세 해제 (%d종목)", sym, why, len(self.subscribed))
 
@@ -498,6 +500,8 @@ async def stream_quotes(client: KisClient, account: AccountService, clock: Marke
     ws = KisWebSocket(client)
     for item in watchlist:
         await ws.subscribe_ticks(item.symbol, item.quote_exchange)
+    for sym, exchange in MARKET_INDEX:   # 시장 급락 판단용 (매매 대상 아님, 감시 한도에서 2자리 따로 둠)
+        await ws.subscribe_ticks(sym, QUOTE_EXCHANGE[exchange])
     if client.settings.hts_id:
         await ws.subscribe_notices(client.settings.hts_id)
         ws.on_notice = orders.request_sync
@@ -590,6 +594,7 @@ async def stream_quotes(client: KisClient, account: AccountService, clock: Marke
                 continue
             reporter.on_tick(tick)
             guard.on_tick(tick.symbol, tick.price)
+            guard.on_market_tick(tick.symbol, tick.change_rate)
             if dash:
                 dash.on_tick(tick)
             orders.on_tick(tick.symbol, tick.price)
@@ -599,6 +604,9 @@ async def stream_quotes(client: KisClient, account: AccountService, clock: Marke
                 try:
                     for signal in strategy.on_tick(tick, session, sim):
                         log.info("[시뮬 신호] %s", signal)
+                        if signal.side is Side.BUY and (why := guard.buy_block_reason()):   # 실제 매매와 같은 매수 관문
+                            log.info("[시뮬] %s 매수 안 함: %s", signal.symbol, why)
+                            continue
                         sim.execute(signal, tick)
                 except Exception:
                     log.exception("[%s] 프리마켓 가상 매매 처리 중 오류 → 이 틱은 건너뜀", tick.symbol)

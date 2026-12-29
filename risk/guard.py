@@ -10,6 +10,10 @@
    → 미체결 주문 전부 취소 + 보유 종목 전부 매도 + 신규 매수 중지 (해제할 때까지 유지)
 4) 일시정지: python main.py --pause (대시보드 버튼)
    → 신규 매수만 중지, 매도는 계속 (재개할 때까지 유지)
+5) 연속 손절: 손실로 끝난 매도(손절·시간 청산 등)가 loss_streak_limit 번 이어지면 그날 신규 매수 중지
+   (이익 매도가 한 번 나오면 다시 셈, 다음 거래일 자동 해제)
+6) 시장 급락: SPY·QQQ 중 하나라도 전일 대비 −market_block_pct% 이하 → 신규 매수 보류 (회복하면 자동으로 풀림)
+   −market_liquidate_pct% 이하가 confirm_sec 동안 이어지면 → 미체결 취소 + 보유 전부 매도 + 그날 매매 종료
 
 발동 시 동작(action)
   "block_buys": 신규 매수만 막는다. 익절·손절·데드크로스 매도는 계속 동작해 보유 종목을 지킨다.
@@ -55,24 +59,32 @@ class HaltKind(str, Enum):
     DAILY_TARGET = "DAILY_TARGET"
     MAX_DRAWDOWN = "MAX_DRAWDOWN"
     KILL = "KILL"
+    LOSS_STREAK = "LOSS_STREAK"
+    MARKET_DROP = "MARKET_DROP"
 
     @property
     def label(self) -> str:
         return {"PAUSE": "일시정지", "DAILY_LOSS": "하루 손실 한도", "DAILY_TARGET": "하루 목표 달성", "MAX_DRAWDOWN": "최대 낙폭 한도",
-                "KILL": "긴급 정지"}[self.value]
+                "KILL": "긴급 정지", "LOSS_STREAK": "연속 손절", "MARKET_DROP": "시장 급락"}[self.value]
 
     @property
-    def severity(self) -> int:
-        return {"PAUSE": 0, "DAILY_LOSS": 1, "DAILY_TARGET": 1, "MAX_DRAWDOWN": 2, "KILL": 3}[self.value]
+    def severity(self) -> float:
+        """더 높은 단계만 덮어쓴다. 시장 급락(청산)은 하루 손실·연속 손절(매수 중지)보다 위, 최대 낙폭(재개까지 유지)보다 아래."""
+        return {"PAUSE": 0, "DAILY_LOSS": 1, "DAILY_TARGET": 1, "LOSS_STREAK": 1, "MARKET_DROP": 1.5,
+                "MAX_DRAWDOWN": 2, "KILL": 3}[self.value]
 
     @property
     def daily(self) -> bool:
         """그날만 유효 (다음 거래일 자동 해제)."""
-        return self in (HaltKind.DAILY_LOSS, HaltKind.DAILY_TARGET)
+        return self in (HaltKind.DAILY_LOSS, HaltKind.DAILY_TARGET, HaltKind.LOSS_STREAK, HaltKind.MARKET_DROP)
 
 
-RISK_TOGGLES = {"daily_loss": "하루 손실 한도", "max_drawdown": "최대 낙폭 한도"}
-_RISK_ZERO_OFF = {"daily_loss": "daily_loss_limit_pct", "max_drawdown": "max_drawdown_pct"}
+RISK_TOGGLES = {"daily_loss": "하루 손실 한도", "max_drawdown": "최대 낙폭 한도", "loss_streak": "연속 손절 중지",
+                "market_block": "시장 하락 시 매수 보류", "market_liquidate": "시장 급락 시 청산"}
+_RISK_ZERO_OFF = {"daily_loss": "daily_loss_limit_pct", "max_drawdown": "max_drawdown_pct",
+                  "loss_streak": "loss_streak_limit", "market_block": "market_block_pct",
+                  "market_liquidate": "market_liquidate_pct"}
+MARKET_INDEX = (("SPY", "AMEX"), ("QQQ", "NASD"))   # 시장 급락 판단에 쓰는 지수 ETF (종목, 거래소)
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,9 @@ class RiskParams:
     max_drawdown_action: str = "block_buys"
     confirm_sec: float = 10.0              # 한도 초과가 이 시간 동안 이어져야 발동 (순간적인 이상 시세 무시)
     liquidation_slippage_pct: float = 1.0  # 청산 매도 지정가 = 현재가 - 1% (빨리 체결되도록 일반 주문보다 넓게)
+    loss_streak_limit: int = 0             # 손실 매도가 이 횟수 연속이면 그날 신규 매수 중지 (0 = 끔)
+    market_block_pct: float = 0.0          # SPY·QQQ 가 전일 대비 −이 % 이하면 신규 매수 보류 (0 = 끔)
+    market_liquidate_pct: float = 0.0      # SPY·QQQ 가 전일 대비 −이 % 이하면 전부 정리 + 그날 종료 (0 = 끔)
     off: tuple[str, ...] = ()              # 꺼 둔 한도 (RISK_TOGGLES 이름, 값은 남겨 둠)
 
     @classmethod
@@ -106,6 +121,8 @@ class RiskParams:
                 raise ValueError(f"[risk] {name} 는 {' / '.join(_ACTIONS)} 중 하나여야 합니다")
         if p.confirm_sec < 0 or not 0 <= p.liquidation_slippage_pct < 10:
             raise ValueError("[risk] confirm_sec >= 0, 0 <= liquidation_slippage_pct < 10 이어야 합니다")
+        if p.loss_streak_limit < 0 or not 0 <= p.market_block_pct < 50 or not 0 <= p.market_liquidate_pct < 50:
+            raise ValueError("[risk] loss_streak_limit >= 0, market_block_pct·market_liquidate_pct 는 0 이상 50 미만이어야 합니다")
         return p
 
     def uses(self, name: str) -> bool:
@@ -116,9 +133,9 @@ class RiskParams:
         return _effective(self, {n: {k: 0.0} for n, k in _RISK_ZERO_OFF.items()})
 
     def action_for(self, kind: HaltKind) -> str:
-        if kind in (HaltKind.KILL, HaltKind.DAILY_TARGET):   # 목표 달성: 전부 팔아 수익 확정
+        if kind in (HaltKind.KILL, HaltKind.DAILY_TARGET, HaltKind.MARKET_DROP):   # 목표 달성: 전부 팔아 수익 확정
             return "liquidate"
-        if kind is HaltKind.PAUSE:
+        if kind in (HaltKind.PAUSE, HaltKind.LOSS_STREAK):
             return "block_buys"
         return self.daily_loss_action if kind is HaltKind.DAILY_LOSS else self.max_drawdown_action
 
@@ -234,6 +251,10 @@ class RiskGuard:
         self._last_liq_refresh = 0.0
         self._last_liq_order: dict[str, float] = {}
         self._liq_done_logged = False
+        self._market: dict[str, float] = {}           # 지수 ETF 전일 대비 등락률(%)
+        self._market_blocked = False                   # 시장 하락으로 매수 보류 중 (로그 한 번만)
+        self._streak_after: datetime | None = None     # 연속 손절: 이 시각 이후 체결된 매도만 셈 (재개하면 다시 셈)
+        self._streak_reported = 0
         orders.buy_gate = self.buy_block_reason
         self.target_pct: Callable[[], float] = lambda: 0.0   # 하루 목표 수익 % (거래 옵션 값, 0 = 끔)
         self.sell_meta: Callable[[str], dict | None] = lambda _sym: None   # 청산 매도에 붙일 거래 옵션 정보
@@ -254,8 +275,76 @@ class RiskGuard:
 
     def buy_block_reason(self) -> str | None:
         if not self.halt:
-            return None
+            return self.market_block_reason()
         return f"매매 중지 중 — {self.halt_kind.label}: {self.halt.get('reason', '')}"
+
+    # ── 시장 급락 ────────────────────────────────────────────
+    def on_market_tick(self, symbol: str, rate: float) -> None:
+        if symbol in dict(MARKET_INDEX):
+            self._market[symbol] = rate
+
+    def market_view(self) -> dict[str, float]:
+        return dict(self._market)
+
+    def _worst_market(self) -> tuple[str, float] | None:
+        return min(self._market.items(), key=lambda kv: kv[1]) if self._market else None
+
+    def market_block_reason(self) -> str | None:
+        limit = self.p.effective().market_block_pct
+        worst = self._worst_market()
+        if limit and worst and worst[1] <= -limit:
+            return f"시장 하락 중 — {worst[0]} {worst[1]:+.2f}% (−{limit:g}% 이하 → 신규 매수 보류)"
+        return None
+
+    async def _check_market(self, now: float) -> None:
+        reason = self.market_block_reason()
+        if bool(reason) != self._market_blocked:
+            self._market_blocked = bool(reason)
+            if reason:
+                log.warning("[시장 하락] %s", reason, extra=NOTIFY)
+            else:
+                log.info("[시장 회복] %s → 신규 매수 다시 가능",
+                         ", ".join(f"{s} {r:+.2f}%" for s, r in self._market.items()), extra=NOTIFY)
+        limit = self.p.effective().market_liquidate_pct
+        worst = self._worst_market()
+        if not limit or not worst or worst[1] > -limit:
+            self._breach_since.pop(HaltKind.MARKET_DROP, None)
+            return
+        if self.halt and self.halt_kind.severity >= HaltKind.MARKET_DROP.severity:
+            return
+        since = self._breach_since.setdefault(HaltKind.MARKET_DROP, now)
+        if now - since >= self.p.confirm_sec:
+            await self.trigger(HaltKind.MARKET_DROP, f"{worst[0]} 전일 대비 {worst[1]:+.2f}% (−{limit:g}% 이하)")
+
+    # ── 연속 손절 ────────────────────────────────────────────
+    def loss_streak(self) -> tuple[int, list[str]]:
+        """오늘 체결된 매도를 시간순으로 보고, 끝에서부터 이어진 손실 매도 수와 그 내용.
+        손익 = (평균 체결가 − 매도 시점 매입평균가) × 체결 수량 (수수료 전). 매입가를 모르는 매도는 건너뜀."""
+        sells = sorted((o for o in self._orders.orders
+                        if o.side is Side.SELL and o.filled_qty > 0 and not o.status.is_open and o.cost_basis > 0
+                        and (self._streak_after is None or (o.filled_at or o.placed_at) > self._streak_after)),
+                       key=lambda o: o.filled_at or o.placed_at)
+        streak: list[str] = []
+        for o in reversed(sells):
+            pnl = (o.avg_fill_price - o.cost_basis) * o.filled_qty
+            if pnl >= 0:
+                break
+            streak.append(f"{o.symbol} ${pnl:+,.2f}")
+        return len(streak), list(reversed(streak))
+
+    async def _check_streak(self) -> None:
+        limit = int(self.p.effective().loss_streak_limit)
+        if not limit:
+            return
+        n, items = self.loss_streak()
+        if n != self._streak_reported and n:
+            self._streak_reported = n
+            if n < limit:
+                log.info("[연속 손절] %d번째 손실 매도 (%d번이면 오늘 신규 매수 중지): %s", n, limit, ", ".join(items))
+        elif not n:
+            self._streak_reported = 0
+        if n >= limit and not (self.halt and self.halt_kind.severity >= HaltKind.LOSS_STREAK.severity):
+            await self.trigger(HaltKind.LOSS_STREAK, f"손실 매도 {n}번 연속: {', '.join(items)}")
 
     def _save(self) -> None:
         try:
@@ -287,9 +376,13 @@ class RiskGuard:
         self._save()
 
         p = self.p
-        log.info("손실 차단: 하루 손실 %s, 최대 낙폭 %s, 긴급 정지 = run.bat --kill",
-                 f"{p.daily_loss_limit_pct:g}%({p.daily_loss_action})" if p.daily_loss_limit_pct else "끔",
-                 f"{p.max_drawdown_pct:g}%({p.max_drawdown_action})" if p.max_drawdown_pct else "끔")
+        e = p.effective()
+        log.info("손실 차단: 하루 손실 %s, 최대 낙폭 %s, 연속 손절 %s, 시장 하락 %s / 급락 %s, 긴급 정지 = run.bat --kill",
+                 f"{e.daily_loss_limit_pct:g}%({p.daily_loss_action})" if e.daily_loss_limit_pct else "끔",
+                 f"{e.max_drawdown_pct:g}%({p.max_drawdown_action})" if e.max_drawdown_pct else "끔",
+                 f"{e.loss_streak_limit}번" if e.loss_streak_limit else "끔",
+                 f"−{e.market_block_pct:g}% 매수 보류" if e.market_block_pct else "끔",
+                 f"−{e.market_liquidate_pct:g}% 청산" if e.market_liquidate_pct else "끔")
         for line in describe_state(s):
             log.info("  %s", line)
         if self.halt:
@@ -337,6 +430,8 @@ class RiskGuard:
         eq = self.equity()
         if eq:
             await self._evaluate(eq, now)
+        await self._check_market(now)
+        await self._check_streak()
         if self.halt and self.p.action_for(self.halt_kind) == "liquidate" and tradable:
             if now - self._last_liq_step >= _LIQ_STEP_SEC:
                 self._last_liq_step = now
@@ -434,6 +529,9 @@ class RiskGuard:
             self.state["day_start_equity"] = eq
         elif kind is HaltKind.DAILY_TARGET:
             self.state["target_done_day"] = self._today   # 사용자가 재개 → 오늘은 목표로 다시 멈추지 않음
+        elif kind is HaltKind.LOSS_STREAK:
+            self._streak_after = datetime.now(KST)       # 지금까지의 손실 매도는 잊고 다시 셈
+            self._streak_reported = 0
         self._save()
         self._breach_since.clear()
         self._warned.clear()

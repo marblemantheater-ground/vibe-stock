@@ -52,7 +52,7 @@ ZERO_OFF = {
 # 꺼졌을 때 매매에 쓰는 값 (없는 것과 같은 값). 익절·손절 0 = 그 기준으로 팔지 않음, 최대 보유 종목 0 = 제한 없음
 _NEUTRAL = {
     "change_rate": {"min_change_rate": -1000.0, "max_change_rate": 1000.0},
-    "take_profit": {"take_profit_pct": 0.0}, "stop_loss": {"stop_loss_pct": 0.0, "stop_loss_confirm_sec": 0.0}, "max_positions": {"max_positions": 0},
+    "take_profit": {"take_profit_pct": 0.0}, "stop_loss": {"stop_loss_pct": 0.0, "stop_loss_confirm_sec": 0.0, "stop_loss_instant_pct": 0.0}, "max_positions": {"max_positions": 0},
     **{name: {key: 0} for name, key in ZERO_OFF.items()},
 }
 # 손절을 끌 때 대신 켜져 있어야 하는 청산 (하나 이상)
@@ -69,6 +69,7 @@ class MaCrossParams:
     take_profit_pct: float = 3.0
     stop_loss_pct: float = 2.0
     stop_loss_confirm_sec: float = 0.0   # 매수 호가가 손절선 아래에 이 시간(초) 이어져야 손절 (0 = 바로). 익절은 바로
+    stop_loss_instant_pct: float = 0.0   # 손실이 이 % 보다 크면 확인 시간을 기다리지 않고 바로 손절 (0 = 끔)
     budget_per_trade_usd: float = 1000.0
     capital_usage_pct: float = 0.0   # > 0 이면 1회 예산 = 주문가능 USD × 이 비율 ÷ max_positions (고정 예산 대신)
     max_positions: int = 5
@@ -129,6 +130,8 @@ class MaCrossParams:
             raise ValueError("sessions 는 하나 이상 골라야 합니다")
         if self.take_profit_pct <= 0 or self.stop_loss_pct <= 0:
             raise ValueError("take_profit_pct, stop_loss_pct 는 0 보다 커야 합니다")
+        if self.stop_loss_confirm_sec < 0 or self.stop_loss_instant_pct < 0:
+            raise ValueError("stop_loss_confirm_sec, stop_loss_instant_pct 는 0 이상이어야 합니다")
         if self.budget_per_trade_usd <= 0 or self.cooldown_sec < 0:
             raise ValueError("budget_per_trade_usd > 0, cooldown_sec >= 0 이어야 합니다")
         if not 0 <= self.daily_profit_target_pct <= 100 or self.max_buys_per_day < 0 or self.rebuy_wait_sec < 0:
@@ -359,6 +362,9 @@ class MovingAverageCrossStrategy(Strategy):
         if r.stop_loss_pct and pnl_pct <= -r.stop_loss_pct:     # 0 = 손절 끔
             if not r.stop_loss_confirm_sec:
                 return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}%")
+            if r.stop_loss_instant_pct and pnl_pct <= -r.stop_loss_instant_pct:   # 크게 빠지면 기다리지 않는다
+                self._stop_since.pop(tick.symbol, None)
+                return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}% (즉시: −{r.stop_loss_instant_pct:g}% 넘음)")
             since = self._stop_since.setdefault(tick.symbol, now)
             held = (now - since).total_seconds()
             if held >= r.stop_loss_confirm_sec:
