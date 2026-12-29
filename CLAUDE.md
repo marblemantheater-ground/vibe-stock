@@ -26,7 +26,7 @@
 - 경로는 `pathlib`, 파일 읽기·쓰기는 `encoding="utf-8"` 명시 (엑셀용 CSV 는 `utf-8-sig`)
 - **줄바꿈은 LF.** `*.bat`·`*.cmd`·`*.ps1` 만 CRLF (`.gitattributes` 가 강제).
   Windows 에서 Python `write_text` 로 소스를 고치면 CRLF 가 될 수 있으니 `write_bytes` 를 쓰거나 확인할 것
-- 실행 스크립트는 `run.bat`(Windows) 과 `run.sh`(macOS) 양쪽을 함께 유지. OS 전용 기능(작업 스케줄러 등)은 양쪽 방법을 함께 안내
+- 실행 스크립트는 `run.bat`(Windows) 과 `run.sh`(macOS), 업데이트는 `update.bat`·`update.sh` 양쪽을 함께 유지. OS 전용 기능(작업 스케줄러 등)은 양쪽 방법을 함께 안내
 - 같은 앱키로 두 기기에서 동시에 실행하면 웹소켓 세션 충돌(OPSP8996) — 한 번에 한 기기만 매매 실행
 - `.gitignore` 에 `*.txt` 가 있으므로 새 txt 파일은 예외 처리 필요 (`requirements.txt` 등)
 - `data/`(정산·분봉·백테스트 기록·손실 차단 상태)는 기기마다 따로 쌓인다
@@ -115,6 +115,9 @@ web/                 대시보드: FastAPI(server.py, state.py) + React/TypeScri
    하루 손실 한도 10% → 2% (사용자 결정). SPY·QQQ 는 항상 구독 → MAX_SYMBOLS 40 → 38. 프리마켓 가상 매수도 같은 관문.
    '손실 기준 수량 계산'은 손절 폭이 고정 %라 고정 금액과 같아져 보류 (금액을 키울 때 다시)
    다음 로드맵: 2 성과 분석 화면 → 3 위험 급등주 거르개 → 4 3일 스윙(일봉 백테스트) → 5 매일 AI 브리핑(추천만, 사람 승인)
+14. 업데이트 스크립트 (2026-12-29): update.bat / update.sh — 장 시간 확인 → `main.py --shutdown`(종료 요청 파일
+   data/trader.{env}.stop → run_job 이 감지해 작업 취소 = Ctrl+C 와 같은 정리 경로, exit 0, 잠금이 풀릴 때까지 대기)
+   → git pull(실패 시 기존 버전 재시작) → pip·compileall·--risk-status 확인 → 새 창에서 run.bat
 
 다음 후보 (2026-11-18 분석 결론): 거래 옵션 위에 매수 신호·거르개·매도 규칙을 **부품**으로 하나씩 추가
 (RSI·돌파·추적 손절·보유 시간 제한 등) → 옵션 화면에서 켜고 끄는 칸으로. 한 번에 많이 만들지 말 것 (과최적화)

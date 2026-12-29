@@ -869,6 +869,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     g.add_argument("--pause", action="store_true", help="일시정지: 신규 매수만 중지 (매도는 계속, --resume 까지 유지)")
     g.add_argument("--resume", action="store_true", help="손실 한도·긴급 정지·일시정지로 멈춘 매매를 재개")
     g.add_argument("--risk-status", action="store_true", help="손실 차단 상태 출력")
+    g.add_argument("--shutdown", action="store_true",
+                   help="실행 중인 매매 프로그램에 종료 요청 (중간 정산 저장 등 정리 후 종료) → 끝날 때까지 기다림 (update.bat 용)")
+    p.add_argument("--shutdown-wait", type=int, default=180, metavar="SEC", help="--shutdown 대기 시간(초, 기본 180)")
     return p.parse_args(argv)
 
 
@@ -896,6 +899,8 @@ async def main(argv: list[str] | None = None) -> int:
         for line in describe_state(risk[1].load()):
             log.info(line)
         return 0
+    if args.shutdown:
+        return request_shutdown(settings.env, args.shutdown_wait)
     setup_slack(settings.slack_webhook_url, prefix="[모의] " if not settings.is_real else "[실전] ")
     if args.kill or args.resume or args.pause:
         command = "kill" if args.kill else "pause" if args.pause else "resume"
@@ -1001,6 +1006,59 @@ async def liquidate_now(settings, clock: MarketClock, order_params: OrderParams,
     return 0
 
 
+def _trader_lock(env: str) -> InstanceLock:
+    return InstanceLock(BASE_DIR / "data" / f"trader.{env}.lock")
+
+
+def _stop_flag(env: str) -> Path:
+    return BASE_DIR / "data" / f"trader.{env}.stop"
+
+
+def request_shutdown(env: str, wait_sec: float) -> int:
+    """update.bat 용: 실행 중인 매매 프로그램에 종료 요청 파일을 남기고, 정리를 마치고 꺼질 때까지 기다린다.
+    0 = 꺼졌거나 원래 실행 중이 아님, 1 = 시간 안에 꺼지지 않음 (요청은 거둬들임)."""
+    lock, flag = _trader_lock(env), _stop_flag(env)
+
+    def stopped() -> bool:
+        try:
+            lock.acquire(wait_sec=0)
+        except AlreadyRunning:
+            return False
+        lock.release()
+        return True
+
+    if stopped():
+        flag.unlink(missing_ok=True)
+        log.info("[종료 요청] 실행 중인 매매 프로그램이 없습니다")
+        return 0
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    flag.write_text(datetime.now(KST).isoformat(timespec="seconds"), encoding="utf-8")
+    log.info("[종료 요청] 매매 프로그램에 종료를 요청했습니다 → 정리(중간 정산 저장 등) 후 꺼질 때까지 최대 %d초 대기",
+             wait_sec)
+    deadline = time.monotonic() + wait_sec
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        if stopped():
+            flag.unlink(missing_ok=True)
+            log.info("[종료 요청] 매매 프로그램이 종료되었습니다")
+            return 0
+    flag.unlink(missing_ok=True)
+    log.error("[종료 요청] %d초 안에 종료되지 않았습니다 → 요청을 거둬들임 (매매 창을 직접 확인하세요)", wait_sec)
+    return 1
+
+
+async def _watch_stop_flag(flag: Path, task: asyncio.Task, requested: asyncio.Event) -> None:
+    """종료 요청 파일이 생기면 매매 작업을 취소한다 (Ctrl+C 와 같은 정리 경로: 중간 정산 저장·시뮬 저장·Kuma 종료 알림)."""
+    while True:
+        await asyncio.sleep(2)
+        if flag.exists():
+            flag.unlink(missing_ok=True)
+            log.warning("[종료 요청] 업데이트 등으로 종료 요청을 받음 → 정리 후 종료합니다", extra=NOTIFY)
+            requested.set()
+            task.cancel()
+            return
+
+
 async def run_job(args: argparse.Namespace, settings, clock: MarketClock, watchlist: list[WatchItem],
                   cfg: LiveConfig, store: SettlementStore, risk_store: RiskStore) -> int:
     if args.collect_minute:
@@ -1023,6 +1081,10 @@ async def run_job(args: argparse.Namespace, settings, clock: MarketClock, watchl
         pusher.start()
     beat.set("시작 중 · KIS 접속·잔고 조회")
     stop_msg = "프로그램 종료"
+    flag = _stop_flag(settings.env)
+    flag.unlink(missing_ok=True)   # 꺼져 있을 때 남은 요청은 무시
+    stop_requested = asyncio.Event()
+    watcher = asyncio.create_task(_watch_stop_flag(flag, asyncio.current_task(), stop_requested), name="stop-flag")
     try:
         async with KisClient(settings) as client:
             account = AccountService(client)
@@ -1054,12 +1116,17 @@ async def run_job(args: argparse.Namespace, settings, clock: MarketClock, watchl
                     await dash_server.stop()
                     logging.getLogger().removeHandler(dash.events)
     except asyncio.CancelledError:
+        if stop_requested.is_set():   # 종료 요청: 정상 종료로 처리 (exit 0)
+            stop_msg = "종료 요청으로 정상 종료 (업데이트 등)"
+            asyncio.current_task().uncancel()
+            return 0
         stop_msg = "프로그램 종료 (사용자 중지)"
         raise
     except Exception as e:
         stop_msg = f"비정상 종료: {type(e).__name__}: {e}"
         raise
     finally:
+        watcher.cancel()
         if pusher:
             await pusher.stop(stop_msg)
     return 0

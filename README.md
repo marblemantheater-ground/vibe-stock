@@ -28,6 +28,21 @@ cd vibe-stock
 | 일시정지 (신규 매수만 중지, 매도는 계속) | `run.bat --pause` | `./run.sh --pause` |
 | 매매 재개 (손실 한도·긴급 정지·일시정지 해제) | `run.bat --resume` | `./run.sh --resume` |
 | 손실 차단 상태 보기 | `run.bat --risk-status` | `./run.sh --risk-status` |
+| **업데이트** (정리 후 종료 → `git pull` → 확인 → 다시 시작) | `update.bat` 더블클릭 | `./update.sh` |
+| 실행 중인 매매 프로그램만 정리 후 종료 | `.venv\Scripts\python.exe main.py --shutdown` | `.venv/bin/python main.py --shutdown` |
+
+## 업데이트 (`update.bat` / `./update.sh`)
+
+다른 PC 에서 GitHub 의 새 코드를 받아 적용할 때. 10:00 정산 뒤 ~ 18:00 프리마켓 전에 하는 것이 가장 안전하다.
+
+1. 장 시간 확인 — 장중이면 한 번 더 묻는다
+2. 매매 프로그램에 **종료 요청** (`main.py --shutdown`) → 중간 정산 저장·프리마켓 시뮬 저장·Kuma 종료 알림까지 하고 꺼질 때까지 최대 3분 대기.
+   시간 안에 안 꺼지면 업데이트하지 않는다 (두 개가 동시에 돌지 않게)
+3. `git pull` — 실패하면 코드는 그대로 두고 기존 버전으로 다시 시작
+4. 패키지 설치 · 코드 문법 · `.env`·설정 파일 확인 — 실패하면 시작하지 않는다 (되돌리기: `git reset --hard ORIG_HEAD`)
+5. 새 창에서 `run.bat` 시작 (macOS 는 백그라운드, 출력은 `logs/console.out`)
+
+화면을 다시 빌드할 필요는 없다 (`web/dist` 가 저장소에 들어 있음). 매매 창을 그냥 닫으면 정리 과정이 빠지므로 끌 때도 `--shutdown` 을 권장.
 
 ## 대시보드 (브라우저 화면)
 
