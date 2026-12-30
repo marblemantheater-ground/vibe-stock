@@ -7,7 +7,9 @@ KIS 모의 서버는 프리마켓 주문을 받지 않는다 (40570000). 그래�
 - 체결 가격: 매수는 매도호가, 매도는 매수호가 기준에서 slippage_pct 만큼 불리하게 (호가가 없으면 현재가)
 - 수수료는 [fees] 설정으로 매수·매도 모두 반영
 - 프리마켓이 끝나면(정규장 시작) 남은 보유 종목은 마지막 가격(−slippage)으로 모두 판 것으로 정리
-- 실제 모의 계좌·손실 한도·하루 목표·정산과는 섞이지 않는다. 기록: data/sim/{env}/YYYY-MM-DD.json
+- 실제 모의 계좌·하루 목표·정산과는 섞이지 않는다. 기록: data/sim/{env}/YYYY-MM-DD.json
+- 손실 차단 [risk] 의 하루 손실 한도·연속 손절은 가상 계좌 손익으로 따로 계산해 적용한다 (실전이었다면 멈췄을 때 멈춤).
+  걸리면 그날 프리마켓 가상 매수 중지, 매도는 계속. 실제 계좌의 손실 차단 상태는 바꾸지 않는다
 
 설정: config/strategy.toml [premarket_sim] (대시보드 설정 '프리마켓 시뮬레이션')
 """
@@ -20,13 +22,16 @@ import tomllib
 from dataclasses import dataclass, fields
 from datetime import date, datetime
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from broker.account import Holding
 from core.ws_client import Tick
 from market.clock import KST
 from report.annual import FeeParams
 from strategy.base import Side, Signal
+
+if TYPE_CHECKING:
+    from risk.guard import RiskParams
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +114,7 @@ def summary(data: dict) -> dict:
         "buys": sum(1 for t in trades if t["side"] == "BUY"), "sells": len(sells),
         "wins": sum(1 for t in sells if (t.get("pnl") or 0) > 0), "losses": sum(1 for t in sells if (t.get("pnl") or 0) <= 0),
         "slippage_pct": data.get("slippage_pct"), "open_positions": len(data.get("positions", {})),
+        "blocked": data.get("blocked"),
     }
 
 
@@ -166,6 +172,45 @@ class PremarketSim:
             if t["symbol"] == symbol and t["side"] == "SELL":
                 return datetime.fromisoformat(t["time"])
         return None
+
+    def equity(self) -> float:
+        return self.data["cash"] + sum(p["qty"] * p["last_price"] for p in self.positions.values())
+
+    def loss_streak(self) -> list[dict]:
+        """끝에서부터 이어진 손실 매도 (수수료 포함 손익 < 0)."""
+        out: list[dict] = []
+        for t in reversed(self.data["trades"]):
+            if t["side"] != "SELL" or t.get("pnl") is None:
+                continue
+            if t["pnl"] >= 0:
+                break
+            out.append(t)
+        return out[::-1]
+
+    def buy_block_reason(self, risk: RiskParams) -> str | None:
+        """가상 계좌의 하루 손실 한도·연속 손절 (risk 는 매매용 값 = 꺼진 기능은 0). 한 번 걸리면 그날 프리마켓 내내 유지."""
+        if self.data.get("blocked"):
+            return self.data["blocked"]
+        why = None
+        start = self.data.get("start_cash") or 0
+        if risk.daily_loss_limit_pct and start > 0:
+            loss = (start - self.equity()) / start * 100
+            if loss >= risk.daily_loss_limit_pct:
+                why = f"가상 계좌 하루 손실 {loss:.2f}% ≥ 한도 {risk.daily_loss_limit_pct:g}%"
+        if not why and (limit := int(risk.loss_streak_limit)):
+            streak = self.loss_streak()
+            if len(streak) >= limit:
+                items = ", ".join(f"{t['symbol']} −${abs(t['pnl']):,.2f}" for t in streak)
+                why = f"가상 매매 연속 손절 {len(streak)}번 ({items})"
+        if why:
+            self.data["blocked"] = why
+            self._save()
+            log.warning("[시뮬] 오늘 프리마켓 가상 매수 중지 (매도는 계속): %s", why)
+        return why
+
+    def stopped_today(self, symbol: str) -> bool:
+        return any(t["symbol"] == symbol and t["side"] == "SELL" and str(t.get("reason", "")).startswith("손절")
+                   for t in self.data["trades"])
 
     def entry_time(self, symbol: str) -> datetime | None:
         p = self.positions.get(symbol)

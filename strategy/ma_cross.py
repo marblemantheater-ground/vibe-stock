@@ -5,10 +5,10 @@
   breakout : 마감 봉 종가가 직전 breakout_bars 개 봉의 최고가를 돌파 (+ 거래량 volume_mult 배 이상)
   vwap     : 단기 이평 > 장기 이평(상승 추세)인데 봉이 VWAP 까지 눌렸다가(저가 ≤ VWAP) VWAP 위 양봉으로 마감
   orb      : 정규장 시작 후 orb_minutes 분의 고가(시가 범위)를 처음 돌파 (+ 거래량 volume_mult 배 이상)
-공통 매수 조건: 세션 · 전일 대비 등락률 범위 · 최대 보유 종목 · 하루 최대 매수 · 매도 후 재매수 대기 · 1회 예산,
+공통 매수 조건: 세션 · 전일 대비 등락률 범위 · 최대 보유 종목 · 하루 최대 매수 · 매도 후 재매수 대기 · 손절 종목 그날 재매수 금지 · 1회 예산,
   (실시간에서만) 체결강도 하한 · 호가 스프레드 상한 · 장 마감 정리 시간대에는 사지 않음
 청산 (보유 종목은 산 때 거래 옵션 기준, strategy/positions.py)
-  틱마다 (매수 호가 기준): 손절 → 익절 → 추적 손절(고점이 +활성% 이상 오른 뒤 고점 대비 −N%) → 시간 청산 → 장 마감 전 정리
+  틱마다 (매수 호가 기준): 손절(확인 시간은 프리마켓·그 밖 따로) → 익절 → 추적 손절(고점이 +활성% 이상 오른 뒤 고점 대비 −N%) → 시간 청산 → 장 마감 전 정리
   봉 마감: 데드크로스 (이평 교차로 산 종목만)
 """
 from __future__ import annotations
@@ -41,6 +41,7 @@ TOGGLES = {
     "strength": "체결강도 하한", "spread": "호가 스프레드 상한", "take_profit": "익절", "stop_loss": "손절",
     "dead_cross": "데드크로스 매도", "capital_usage": "주문가능금액 사용 비율", "daily_target": "하루 목표 수익",
     "max_buys_per_day": "하루 최대 매수 횟수", "max_positions": "최대 보유 종목 수",
+    "stop_rebuy": "손절 종목 그날 재매수 금지",
 }
 # 값이 0 이어도 꺼진 것으로 보는 기능 → 그 값 칸 (예전 방식 '0 = 끔' 호환)
 ZERO_OFF = {
@@ -52,7 +53,8 @@ ZERO_OFF = {
 # 꺼졌을 때 매매에 쓰는 값 (없는 것과 같은 값). 익절·손절 0 = 그 기준으로 팔지 않음, 최대 보유 종목 0 = 제한 없음
 _NEUTRAL = {
     "change_rate": {"min_change_rate": -1000.0, "max_change_rate": 1000.0},
-    "take_profit": {"take_profit_pct": 0.0}, "stop_loss": {"stop_loss_pct": 0.0, "stop_loss_confirm_sec": 0.0, "stop_loss_instant_pct": 0.0}, "max_positions": {"max_positions": 0},
+    "take_profit": {"take_profit_pct": 0.0}, "stop_loss": {"stop_loss_pct": 0.0, "stop_loss_confirm_sec": 0.0, "stop_loss_confirm_pre_sec": 0.0,
+                  "stop_loss_instant_pct": 0.0}, "max_positions": {"max_positions": 0},
     **{name: {key: 0} for name, key in ZERO_OFF.items()},
 }
 # 손절을 끌 때 대신 켜져 있어야 하는 청산 (하나 이상)
@@ -69,6 +71,7 @@ class MaCrossParams:
     take_profit_pct: float = 3.0
     stop_loss_pct: float = 2.0
     stop_loss_confirm_sec: float = 0.0   # 매수 호가가 손절선 아래에 이 시간(초) 이어져야 손절 (0 = 바로). 익절은 바로
+    stop_loss_confirm_pre_sec: float = 0.0   # 프리마켓에서 쓰는 손절 확인 시간(초) (호가가 얇아 기다리면 손실이 커짐, 0 = 바로)
     stop_loss_instant_pct: float = 0.0   # 손실이 이 % 보다 크면 확인 시간을 기다리지 않고 바로 손절 (0 = 끔)
     budget_per_trade_usd: float = 1000.0
     capital_usage_pct: float = 0.0   # > 0 이면 1회 예산 = 주문가능 USD × 이 비율 ÷ max_positions (고정 예산 대신)
@@ -130,8 +133,8 @@ class MaCrossParams:
             raise ValueError("sessions 는 하나 이상 골라야 합니다")
         if self.take_profit_pct <= 0 or self.stop_loss_pct <= 0:
             raise ValueError("take_profit_pct, stop_loss_pct 는 0 보다 커야 합니다")
-        if self.stop_loss_confirm_sec < 0 or self.stop_loss_instant_pct < 0:
-            raise ValueError("stop_loss_confirm_sec, stop_loss_instant_pct 는 0 이상이어야 합니다")
+        if min(self.stop_loss_confirm_sec, self.stop_loss_confirm_pre_sec, self.stop_loss_instant_pct) < 0:
+            raise ValueError("stop_loss_confirm_sec, stop_loss_confirm_pre_sec, stop_loss_instant_pct 는 0 이상이어야 합니다")
         if self.budget_per_trade_usd <= 0 or self.cooldown_sec < 0:
             raise ValueError("budget_per_trade_usd > 0, cooldown_sec >= 0 이어야 합니다")
         if not 0 <= self.daily_profit_target_pct <= 100 or self.max_buys_per_day < 0 or self.rebuy_wait_sec < 0:
@@ -224,6 +227,7 @@ class MovingAverageCrossStrategy(Strategy):
         self._cooldown_until: dict[str, float] = {}
         self._peak: dict[str, float] = {}             # 추적 손절용: 보유 중 최고가
         self._stop_since: dict[str, datetime] = {}    # 손절 확인용: 손절선 아래로 내려간 시각
+        self._stopped_on: dict[str, date] = {}        # 손절 신호를 낸 미국 날짜 (그날 재매수 금지, 감시에서 빠져도 유지)
         self._last_tick: dict[str, Tick] = {}
         self._clock = MarketClock()
         self._session_end: dict[tuple[date, tuple], datetime | None] = {}
@@ -335,7 +339,7 @@ class MovingAverageCrossStrategy(Strategy):
         scalp_pos = bool(pos) and ((rule.entry_mode if rule else self.p.entry_mode) != "ma_cross")
         signal = None
         if pos and (not cooling or scalp_pos):
-            signal = self._check_exit(tick, pos, rule, ctx)
+            signal = self._check_exit(tick, pos, rule, ctx, session)
             if signal is None and closed_bar is not None and self.ready(tick.symbol) and not cooling:
                 if (rule.entry_mode if rule else self.p.entry_mode) == "ma_cross" and not alt_closed \
                         and not (rule and rule.bar_minutes != self.p.bar_minutes):
@@ -352,7 +356,8 @@ class MovingAverageCrossStrategy(Strategy):
         return [signal]
 
     # ── 청산 ────────────────────────────────────────────────
-    def _check_exit(self, tick: Tick, pos, rule: ExitRule | None, ctx: StrategyContext) -> Signal | None:
+    def _check_exit(self, tick: Tick, pos, rule: ExitRule | None, ctx: StrategyContext,
+                    session: Session = Session.REGULAR) -> Signal | None:
         if pos.avg_price <= 0 or pos.orderable_qty <= 0:
             return None
         r = rule or ExitRule.from_params(self.p)
@@ -360,17 +365,19 @@ class MovingAverageCrossStrategy(Strategy):
         pnl_pct = (price / pos.avg_price - 1) * 100
         now = tick.kst_time or datetime.now(KST)
         if r.stop_loss_pct and pnl_pct <= -r.stop_loss_pct:     # 0 = 손절 끔
-            if not r.stop_loss_confirm_sec:
-                return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}%")
+            confirm = r.stop_loss_confirm_pre_sec if session is Session.PRE else r.stop_loss_confirm_sec
+            if not confirm:
+                self._stop_since.pop(tick.symbol, None)
+                return self._stop(tick, pos, rule, now, f"손절 {pnl_pct:+.2f}%")
             if r.stop_loss_instant_pct and pnl_pct <= -r.stop_loss_instant_pct:   # 크게 빠지면 기다리지 않는다
                 self._stop_since.pop(tick.symbol, None)
-                return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}% (즉시: −{r.stop_loss_instant_pct:g}% 넘음)")
+                return self._stop(tick, pos, rule, now, f"손절 {pnl_pct:+.2f}% (즉시: −{r.stop_loss_instant_pct:g}% 넘음)")
             since = self._stop_since.setdefault(tick.symbol, now)
             held = (now - since).total_seconds()
-            if held >= r.stop_loss_confirm_sec:
-                return self._sell(tick, pos, rule, f"손절 {pnl_pct:+.2f}% (손절선 아래 {held:.0f}초)")
+            if held >= confirm:
+                return self._stop(tick, pos, rule, now, f"손절 {pnl_pct:+.2f}% (손절선 아래 {held:.0f}초)")
             if held == 0:
-                log.info("[%s] 손절선 아래 (%+.2f%%) → %g초 이어지면 손절", tick.symbol, pnl_pct, r.stop_loss_confirm_sec)
+                log.info("[%s] 손절선 아래 (%+.2f%%) → %g초 이어지면 손절", tick.symbol, pnl_pct, confirm)
         elif self._stop_since.pop(tick.symbol, None) is not None:
             log.info("[%s] 손절선 위로 회복 (%+.2f%%) → 손절 대기 취소", tick.symbol, pnl_pct)
         if r.take_profit_pct and pnl_pct >= r.take_profit_pct:  # 0 = 익절 끔
@@ -409,6 +416,9 @@ class MovingAverageCrossStrategy(Strategy):
         if p.flatten_before_close_min and self._near_close(now, p.flatten_before_close_min):
             log.info("[%s] %s 신호지만 세션 종료 %g분 전 정리 시간 → 매수 안 함", sym, ENTRY_MODES[p.entry_mode],
                      p.flatten_before_close_min)
+            return None
+        if p.uses("stop_rebuy") and self.stopped_today(sym, now, ctx):
+            log.info("[%s] %s 신호지만 오늘 손절한 종목 → 그날은 다시 사지 않음", sym, ENTRY_MODES[p.entry_mode])
             return None
         if p.rebuy_wait_sec and (sold := ctx.last_sell_at(sym)):
             left = p.rebuy_wait_sec - (now - sold).total_seconds()
@@ -510,6 +520,17 @@ class MovingAverageCrossStrategy(Strategy):
 
     def _in_cooldown(self, symbol: str) -> bool:
         return self.now() < self._cooldown_until.get(symbol, 0.0)
+
+    def stopped_today(self, symbol: str, now: datetime, ctx: StrategyContext | None = None) -> bool:
+        """오늘(미국 날짜) 이 종목을 손절했나. 이 실행에서 낸 손절 신호 + 계좌 기록(다시 켠 경우, 있으면)."""
+        if self._stopped_on.get(symbol) == now.astimezone(ET).date():
+            return True
+        fn = getattr(ctx, "stopped_today", None)
+        return bool(fn and fn(symbol))
+
+    def _stop(self, tick: Tick, pos, rule: ExitRule | None, now: datetime, reason: str) -> Signal:
+        self._stopped_on[tick.symbol] = now.astimezone(ET).date()
+        return self._sell(tick, pos, rule, reason)
 
     def _sell(self, tick: Tick, pos, rule: ExitRule | None, reason: str) -> Signal:
         preset_id, preset_name = (rule.preset_id, rule.preset_name) if rule else self.preset_info()

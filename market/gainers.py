@@ -2,7 +2,7 @@
 
 - 프리마켓 시작부터 일정 간격(refresh_min)으로 다시 고른다. 순위는 프리마켓 가격을 실시간 반영한다 (2026-11-19 확인).
   애프터마켓에는 순위가 정규장 종가 기준이라 다시 고르지 않고 마지막 목록을 유지한다.
-- 거르개: 가격 하한, 오늘 누적 거래량 하한, 등락률 하한, ETF·ETN 제외(종목 마스터 구분 3),
+- 거르개: 가격 하한, 오늘 누적 거래량 하한, 오늘 거래대금(현재가 × 누적 거래량) 하한, 등락률 하한, ETF·ETN 제외(종목 마스터 구분 3),
   워런트·유닛·권리주 제외 (마스터에서 보통주와 같은 구분이라 영문명·원래 종목+꼬리 글자 관계로 판별)
 - 순위 API 는 거래소마다 등락률 높은 순 100개를 준다 (거래량 10만 주 이상 범위로 조회).
 
@@ -44,6 +44,7 @@ class GainersParams:
     top_n: int = 10                 # 고를 종목 수
     min_price: float = 1.0          # 현재가(USD) 하한
     min_volume: int = 500_000       # 오늘 누적 거래량(주) 하한
+    min_amount_usd: float = 0.0     # 오늘 거래대금(USD) 하한 = 현재가 × 누적 거래량 (0 = 끔). 얇은 저가주 거르기
     min_change_rate: float = 30.0   # 전일 종가 대비 등락률(%) 하한
     exclude_etf: bool = True        # ETF·ETN(레버리지 포함) 제외
     refresh_min: int = 15           # 다시 고르는 간격(분)
@@ -62,8 +63,8 @@ class GainersParams:
         p = cls(**raw)
         if not 1 <= p.top_n <= 30:
             raise ValueError("[gainers] top_n 은 1~30 이어야 합니다 (실시간 구독 한도 40종목)")
-        if p.min_price < 0 or p.min_volume < 0:
-            raise ValueError("[gainers] 가격·거래량 하한은 0 이상이어야 합니다")
+        if p.min_price < 0 or p.min_volume < 0 or p.min_amount_usd < 0:
+            raise ValueError("[gainers] 가격·거래량·거래대금 하한은 0 이상이어야 합니다")
         if not 1 <= p.refresh_min <= 240:
             raise ValueError("[gainers] refresh_min 은 1~240 분이어야 합니다")
         return p
@@ -152,6 +153,8 @@ def why_excluded(row: dict, p: GainersParams, master: MasterInfo | None) -> str 
         return f"가격 ${price:g} < ${p.min_price:g}"
     if vol < p.min_volume:
         return f"거래량 {vol:,.0f} < {p.min_volume:,}"
+    if p.min_amount_usd and price * vol < p.min_amount_usd:
+        return f"거래대금 ${price * vol:,.0f} < ${p.min_amount_usd:,.0f}"
     if master and p.exclude_etf and sym in master.etp:
         return "ETF·ETN"
     if (master and sym in master.derivative) or _DERIVATIVE_NAME.search(str(row.get("ename") or "")) \

@@ -93,6 +93,8 @@ FIELDS: tuple[Field, ...] = (
     Field("gainers", "min_price", "가격 하한", "number", "급등주 선정", unit="USD", min=0, max=10_000, step=0.5),
     Field("gainers", "min_volume", "거래량 하한", "int", "급등주 선정", unit="주", min=0, max=1_000_000_000, step=50_000,
           help="오늘 누적 거래량 (프리마켓 포함)"),
+    Field("gainers", "min_amount_usd", "거래대금 하한", "number", "급등주 선정", unit="USD", min=0, max=10_000_000_000,
+          step=100_000, help="오늘 거래대금 = 현재가 × 누적 거래량 (프리마켓 포함). 이보다 적으면 호가가 얇아 손절이 미끄러지기 쉬움 (0 = 끔)"),
     Field("gainers", "exclude_etf", "ETF·ETN 제외", "bool", "급등주 선정",
           help="레버리지·인버스 ETF 포함. 워런트·유닛·권리주는 항상 제외"),
     Field("gainers", "refresh_min", "다시 고르는 간격", "int", "급등주 선정", unit="분", min=1, max=240, step=1),
@@ -115,6 +117,9 @@ FIELDS: tuple[Field, ...] = (
     Field("ma_cross", "rebuy_wait_sec", "매도 후 재매수 대기", "int", "매수 신호", toggle="rebuy_wait", unit="초", min=0, max=86_400, step=10,
           help="같은 종목을 판(체결) 뒤 이 시간 동안은 다시 사지 않음 (0 = 바로 가능). 매도는 막지 않음. "
                "같은 날 다시 사려면 주문 > '종목당 하루 매수 횟수'도 2 이상이어야 함"),
+    Field("ma_cross", "stop_rebuy", "손절 종목 그날 재매수 금지", "toggle", "매수 신호", toggle="stop_rebuy",
+          help="손절(즉시 손절 포함)로 판 종목은 그날(미국 날짜) 다시 사지 않음. 익절·시간 청산으로 판 종목은 위 재매수 대기만 적용. "
+               "프리마켓 가상 매매에서 손절한 종목도 정규장에 다시 사지 않음"),
     Field("ma_cross", "bar_minutes", "봉 단위", "select", "매수 신호", apply="next_day",
           options=tuple((m, f"{m}분") for m in (1, 2, 3, 5, 10, 15, 30, 60))),
     Field("ma_cross", "short_window", "단기 이동평균", "int", "매수 신호", apply="next_day", unit="봉", min=1, max=118, step=1),
@@ -152,6 +157,10 @@ FIELDS: tuple[Field, ...] = (
     Field("ma_cross", "stop_loss_confirm_sec", "손절 확인 시간", "int", "익절·손절", toggle="stop_loss", unit="초", min=0, max=3600, step=10,
           help="매수 호가가 손절선 아래에 이 시간 동안 이어져야 손절 (0 = 바로). 그 사이 손절선 위로 회복하면 다시 셈. "
                "순간적인 급락에 팔리지 않게. 익절은 바로 처리"),
+    Field("ma_cross", "stop_loss_confirm_pre_sec", "프리마켓 손절 확인 시간", "int", "익절·손절", toggle="stop_loss", unit="초",
+          min=0, max=3600, step=5,
+          help="프리마켓에서만 쓰는 손절 확인 시간 (0 = 손절선 아래로 내려가면 바로). 프리마켓은 호가가 얇아 기다리는 동안 "
+               "손실이 커지기 쉬움. 정규장·애프터마켓은 위 '손절 확인 시간'. 프리마켓에 산 종목을 정규장까지 들고 가면 정규장 값"),
     Field("ma_cross", "stop_loss_instant_pct", "즉시 손절", "number", "익절·손절", toggle="stop_loss", unit="%", min=0, max=50, step=0.5,
           help="손실이 이만큼보다 크면 손절 확인 시간을 기다리지 않고 바로 매도 (0 = 끔, 확인 시간이 0 이면 의미 없음). "
                "급락하는 종목에서 확인 시간 동안 손실이 커지는 것을 막음"),

@@ -16,6 +16,7 @@ max_change_rate = 2.0
 take_profit_pct = 3.0
 stop_loss_pct = 2.0
 stop_loss_confirm_sec = 15   # 매수 호가가 손절선 아래 이 시간(초) 이어져야 손절 (0 = 바로, 익절은 바로)
+stop_loss_confirm_pre_sec = 0   # 프리마켓에서 쓰는 손절 확인 시간(초) (0 = 바로, 호가가 얇아 기다리면 손실이 커짐)
 stop_loss_instant_pct = 4.0  # 손실이 이 % 보다 크면 확인 시간을 기다리지 않고 바로 손절 (0 = 끔)
 
 # 1회 매수 예산 → 수량 = 예산 ÷ 현재가 (내림)
@@ -115,8 +116,9 @@ enabled = true                # true: 급등주를 골라 매매 (다음 거래�
 include_watchlist = false     # true: 관심 종목·종목 선정 결과도 함께 매매 / false: 급등주만
 top_n = 10                    # 고를 종목 수 (등락률 높은 순)
 min_change_rate = 20.0        # 전일 종가 대비 등락률(%) 하한
-min_price = 0.7               # 가격(USD) 하한
+min_price = 2.0               # 가격(USD) 하한
 min_volume = 100000           # 오늘 누적 거래량(주) 하한
+min_amount_usd = 1000000      # 오늘 거래대금(USD) 하한 = 현재가 × 누적 거래량 (0 = 끔)
 exclude_etf = true            # ETF·ETN 제외 (워런트·유닛·권리주는 항상 제외)
 refresh_min = 2            # 다시 고르는 간격(분), 프리마켓 시작부터
 

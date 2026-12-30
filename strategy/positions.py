@@ -40,6 +40,7 @@ class ExitRule:
     dead_cross: bool = True               # 데드크로스 매도 켬/끔 (익절·손절 0 = 그 기준 끔)
     stop_loss_confirm_sec: float = 0.0    # 손절선 아래 이 시간(초) 이어져야 손절 (0 = 바로)
     stop_loss_instant_pct: float = 0.0    # 손실이 이 % 보다 크면 확인 없이 바로 손절 (0 = 끔)
+    stop_loss_confirm_pre_sec: float = 0.0   # 프리마켓 손절 확인 시간 (예전 기록에는 없음 → 정규장 값과 같게)
 
     @classmethod
     def from_params(cls, p, preset_id: str = "", preset_name: str = "") -> ExitRule:
@@ -47,7 +48,7 @@ class ExitRule:
         return cls(preset_id, preset_name, p.take_profit_pct, p.stop_loss_pct, p.bar_minutes, p.short_window,
                    p.long_window, p.entry_mode, p.trailing_activate_pct, p.trailing_pct, p.max_hold_min,
                    p.flatten_before_close_min, p.uses("dead_cross"), p.stop_loss_confirm_sec,
-                   p.stop_loss_instant_pct)
+                   p.stop_loss_instant_pct, p.stop_loss_confirm_pre_sec)
 
     @classmethod
     def from_dict(cls, d: dict) -> ExitRule:
@@ -56,18 +57,25 @@ class ExitRule:
                    str(d.get("entry_mode", "ma_cross")), float(d.get("trailing_activate_pct", 0)),
                    float(d.get("trailing_pct", 0)), float(d.get("max_hold_min", 0)),
                    float(d.get("flatten_before_close_min", 0)), bool(d.get("dead_cross", True)),
-                   float(d.get("stop_loss_confirm_sec", 0)), float(d.get("stop_loss_instant_pct", 0)))
+                   float(d.get("stop_loss_confirm_sec", 0)), float(d.get("stop_loss_instant_pct", 0)),
+                   float(d.get("stop_loss_confirm_pre_sec", d.get("stop_loss_confirm_sec", 0))))
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def _stop_text(self) -> str:
+        reg, pre = self.stop_loss_confirm_sec, self.stop_loss_confirm_pre_sec
+        if not reg and not pre:
+            return f"손절 {self.stop_loss_pct:g}%"
+        confirm = f"{reg:g}초 확인" if reg == pre else f"{reg:g}초 확인, 프리마켓 {pre:g}초"
+        instant = f", −{self.stop_loss_instant_pct:g}% 넘으면 즉시" if self.stop_loss_instant_pct else ""
+        return f"손절 {self.stop_loss_pct:g}%({confirm}{instant})"
 
     def summary(self) -> str:
         parts = [f"{self.bar_minutes}분봉 MA{self.short_window}/MA{self.long_window}" if self.entry_mode == "ma_cross"
                  else f"{self.bar_minutes}분봉 스캘핑",
                  f"익절 {self.take_profit_pct:g}%" if self.take_profit_pct else "익절 끔",
-                 (f"손절 {self.stop_loss_pct:g}%" + (f"({self.stop_loss_confirm_sec:g}초 확인" + (f", −{self.stop_loss_instant_pct:g}% 넘으면 즉시" if self.stop_loss_instant_pct else "") + ")"
-                                                  if self.stop_loss_confirm_sec else ""))
-                 if self.stop_loss_pct else "손절 끔"]
+                 self._stop_text() if self.stop_loss_pct else "손절 끔"]
         if self.entry_mode == "ma_cross" and not self.dead_cross:
             parts.append("데드크로스 끔")
         if self.trailing_activate_pct:

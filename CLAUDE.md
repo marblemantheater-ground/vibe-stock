@@ -118,6 +118,11 @@ web/                 대시보드: FastAPI(server.py, state.py) + React/TypeScri
 14. 업데이트 스크립트 (2026-12-29): update.bat / update.sh — 장 시간 확인 → `main.py --shutdown`(종료 요청 파일
    data/trader.{env}.stop → run_job 이 감지해 작업 취소 = Ctrl+C 와 같은 정리 경로, exit 0, 잠금이 풀릴 때까지 대기)
    → git pull(실패 시 기존 버전 재시작) → pip·compileall·--risk-status 확인 → 새 창에서 run.bat
+15. 프리마켓 손실 줄이기 (2026-12-30, 가상 매매 12/7~12/22 22건: 승률 50%·평균 이익 +$22 vs 손실 −$71 → −$540 분석 결과):
+   손절 종목 그날 재매수 금지(TOGGLES `stop_rebuy`, 기본 켬, 미국 날짜 기준, 전략 메모리 + ctx.stopped_today 로 재시작 후에도),
+   프리마켓 손절 확인 시간 `stop_loss_confirm_pre_sec`(사용자 결정 0초, 정규장 15초 유지, ExitRule 기록·예전 기록은 정규장 값),
+   가상 계좌에도 하루 손실 한도·연속 손절(PremarketSim.buy_block_reason, data["blocked"] 그날 유지),
+   급등주 거래대금 하한 `min_amount_usd`(현재가 × 누적 거래량). 사용자 설정: 급등주 가격 $2 이상·거래대금 $100만
 
 다음 후보 (2026-11-18 분석 결론): 거래 옵션 위에 매수 신호·거르개·매도 규칙을 **부품**으로 하나씩 추가
 (RSI·돌파·추적 손절·보유 시간 제한 등) → 옵션 화면에서 켜고 끄는 칸으로. 한 번에 많이 만들지 말 것 (과최적화)

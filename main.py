@@ -187,6 +187,11 @@ class AccountContext:
     def last_sell_at(self, symbol: str) -> datetime | None:
         return self._orders.last_sell_at(symbol)
 
+    def stopped_today(self, symbol: str) -> bool:
+        """오늘 이 종목을 손절 신호로 팔았나 (다시 켜도 손절 종목 재매수 금지가 이어지게)."""
+        return any(o.symbol == symbol and o.side is Side.SELL and o.filled_qty > 0
+                   and str(getattr(o.signal, "reason", "") or "").startswith("손절") for o in self._orders.orders)
+
     def entry_time(self, symbol: str) -> datetime | None:
         """보유 종목을 산 시각 (시간 청산용): 오늘 매수 체결 시각 → 없으면 산 옵션 기록의 매수 시각."""
         if (t := self._orders.last_buy_at(symbol)):
@@ -604,7 +609,8 @@ async def stream_quotes(client: KisClient, account: AccountService, clock: Marke
                 try:
                     for signal in strategy.on_tick(tick, session, sim):
                         log.info("[시뮬 신호] %s", signal)
-                        if signal.side is Side.BUY and (why := guard.buy_block_reason()):   # 실제 매매와 같은 매수 관문
+                        # 실제 매매와 같은 매수 관문 + 가상 계좌 자체의 하루 손실 한도·연속 손절
+                        if signal.side is Side.BUY and (why := guard.buy_block_reason() or sim.buy_block_reason(cfg.risk)):
                             log.info("[시뮬] %s 매수 안 함: %s", signal.symbol, why)
                             continue
                         sim.execute(signal, tick)

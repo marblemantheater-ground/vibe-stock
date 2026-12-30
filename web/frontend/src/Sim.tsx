@@ -6,7 +6,7 @@ import { pct, tone, usd } from "./format";
 type SimDay = {
   date: string; closed: boolean; start_cash: number; end_value: number; pnl: number; realized_pnl: number;
   return_pct: number | null; fees: number; buys: number; sells: number; wins: number; losses: number;
-  slippage_pct: number | null; open_positions: number;
+  slippage_pct: number | null; open_positions: number; blocked?: string | null;
 };
 type SimTrade = {
   time: string; symbol: string; side: "BUY" | "SELL"; qty: number; signal_price: number; quote: number; price: number;
@@ -160,6 +160,7 @@ function SimDayDetail({ day, version }: { day: string; version?: SimDay }) {
             {usd(rep.start_cash)} → {usd(rep.end_value)} ({pct(rep.return_pct)}) · 수수료 {usd(rep.fees)} · 불리하게 {rep.slippage_pct ?? "–"}%
           </span>
         </div>
+        {rep.blocked && <p className="warn-box">가상 매수 중지: {rep.blocked} (매도는 계속)</p>}
         {rep.trades.length === 0 ? <div className="empty">이날 가상 체결이 없습니다.</div> : (
           <div className="table-scroll tall">
             <table>
